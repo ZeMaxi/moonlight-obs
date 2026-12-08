@@ -8,6 +8,11 @@ option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
 option(MOONLIGHT_OBS_BUILD_TESTS "Build standalone protocol and decoder test suite" ON)
 option(MOONLIGHT_OBS_BUILD_SENDER "Build standalone Gaming PC Moonlight OBS Sender pairing app" ON)
+option(
+  MOONLIGHT_OBS_SENDER_ONLY
+  "Linux only: build just moonlight-obs-sender (needs Qt6, libcurl, OpenSSL; no libobs or FFmpeg)"
+  OFF
+)
 
 if(UNIX AND NOT APPLE)
   set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native Moonlight/Sunshine OBS Studio plugin and Gaming PC Sender companion app")
@@ -30,6 +35,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MOONLIGHT_OBS_SENDER_ONLY)
+  if(NOT (UNIX AND NOT APPLE))
+    message(FATAL_ERROR "MOONLIGHT_OBS_SENDER_ONLY is only supported on Linux")
+  endif()
+  # Sender-only build (e.g. Linux Gaming PCs, or atomic distros building in a container): skip libobs,
+  # FFmpeg, MbedTLS, the plugin, and the test suite entirely.
+  set(MOONLIGHT_OBS_BUILD_SENDER ON)
+  set(ENABLE_QT ON)
+  find_package(CURL REQUIRED)
+  find_package(OpenSSL REQUIRED)
+  find_package(Threads REQUIRED)
+  find_path(NLOHMANN_JSON_INCLUDE_DIR NAMES nlohmann/json.hpp REQUIRED)
+  find_package(Qt6 COMPONENTS Widgets Core REQUIRED)
+else()
 # --- Dependencies ---
 find_package(libobs REQUIRED)
 find_package(MbedTLS QUIET)
@@ -305,6 +324,8 @@ if(MOONLIGHT_OBS_BUILD_TESTS)
     target_link_libraries(moonlight-obs-tests PRIVATE OpenSSL::Crypto)
   endif()
 endif()
+
+endif() # NOT MOONLIGHT_OBS_SENDER_ONLY
 
 # --- Gaming PC Native Pairing & Host Companion App ---
 if(WIN32 AND MOONLIGHT_OBS_BUILD_SENDER)

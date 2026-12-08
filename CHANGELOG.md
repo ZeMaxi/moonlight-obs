@@ -2,6 +2,15 @@
 
 All notable changes to **Moonlight OBS** are documented here.
 
+## [Unreleased]
+
+### Flatpak OBS & Atomic Distro Support (Bazzite, Silverblue/Kinoite, SteamOS)
+- **Flatpak OBS Studio Plugin Install:** Added `scripts/install-linux-flatpak.sh`, which compiles the plugin *inside* the `com.obsproject.Studio` Flatpak sandbox (`flatpak run --devel`) against OBS's own libobs, Qt and FFmpeg, runs the full test suite there, and installs to `~/.var/app/com.obsproject.Studio/config/obs-studio/plugins/moonlight-obs`. `--with-sender` also builds a native host Sender in a matching Fedora podman container; `--uninstall` removes both.
+- **Sender Finds Flatpak & Homebrew Sunshine:** The Linux Sender now detects Sunshine installed as the Flathub Flatpak (`dev.lizardbyte.app.Sunshine`, config in `~/.var/app/.../config/sunshine`, unit `app-dev.lizardbyte.app.Sunshine.service`) or via Homebrew (`homebrew.sunshine.service`), as used by Bazzite's `ujust setup-sunshine`. Flatpak Sunshine processes are verified through their sandbox `.flatpak-info` app ID in addition to the existing socket-UID checks and SPKI TLS pinning.
+- **Sender-Only Build Option:** New `-DMOONLIGHT_OBS_SENDER_ONLY=ON` CMake option builds just `moonlight-obs-sender` (Qt6 + libcurl + OpenSSL, no libobs/FFmpeg).
+- **`moonlight-obs-sender --status`:** Read-only diagnostics printing the detected Sunshine install, service state and LAN IP.
+- **Toolchain Fixes:** Builds on OpenSSL 4.0 (`const X509_PUBKEY*`) and GCC 16 (`-Wfree-nonheap-object` false positive on braced `std::vector<std::string>` temporaries).
+
 ## [0.3.0] - 2026-12-08
 
 ### Full Linux Support (OBS Studio Plugin + Gaming PC Sender)

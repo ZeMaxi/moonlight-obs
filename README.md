@@ -121,6 +121,13 @@ Most dual-PC streamers either buy a $200+ capture card (which often breaks G-Syn
   ```
   This installs the OBS Studio plugin (`moonlight-obs.so` + all 14 locales) and the **Moonlight OBS Sender** Qt6 companion app (`moonlight-obs-sender`) for Linux Gaming PCs.
 - **Arch / Fedora / SteamOS / Other Distros (Portable `.tar.gz`):** Download `moonlight-obs-<version>-linux-x86_64.tar.gz`, extract it, and run `./install-user.sh` to install the plugin into `~/.config/obs-studio/plugins/moonlight-obs` and `moonlight-obs-sender` into `~/.local/bin`.
+- **Flatpak OBS Studio (Bazzite, Fedora Silverblue / Kinoite, SteamOS, or any distro using OBS from Flathub):** The `.deb` / `.tar.gz` plugin cannot load inside the Flatpak sandbox. Build and install it against your Flatpak OBS instead (needs only the matching SDK, e.g. `flatpak install flathub org.freedesktop.Sdk//26.08`):
+  ```bash
+  git clone --recursive https://github.com/Paragon-Tweaks/moonlight-obs.git && cd moonlight-obs
+  ./scripts/install-linux-flatpak.sh                # OBS plugin (Streaming PC)
+  ./scripts/install-linux-flatpak.sh --with-sender  # also the native Sender (Gaming PC, uses podman)
+  ```
+  Restart OBS afterwards. Re-run the script whenever Flathub moves OBS to a new runtime. On Bazzite, install Sunshine with `ujust setup-sunshine` (Flatpak or Homebrew; both are detected by the Sender). Run `moonlight-obs-sender --status` to see the detected Sunshine install, its state, and the LAN IP to type into OBS.
 - **Linux Gaming PC Note:** Install [Sunshine](https://github.com/LizardByte/Sunshine/releases) via your distro package (`.deb` / `/usr/bin/sunshine`, `/usr/local/bin/sunshine`, `/opt/sunshine`, or `/snap/bin/sunshine`; `moonlight-obs-sender` verifies system-installed Sunshine binaries before authenticating), then run `moonlight-obs-sender --setup-sunshine` (or launch **Moonlight OBS Sender** from your application menu) to tune your GPU encoder and pair with OBS Studio without touching a browser.
 
 ### Quick Questions

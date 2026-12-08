@@ -46,6 +46,11 @@ set(CPACK_ARCHIVE_THREADS 0)
 
 include(CPack)
 
+if(MOONLIGHT_OBS_SENDER_ONLY)
+  # Sender-only builds never touch libobs / obs-frontend-api.
+  return()
+endif()
+
 find_package(libobs QUIET)
 
 if(NOT TARGET OBS::libobs)

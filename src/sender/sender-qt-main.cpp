@@ -1568,6 +1568,31 @@ int main(int argc, char *argv[])
 		if (arg == "--uninstall-cleanup") {
 			return SunshineApi::uninstallProgramDataCleanup() ? 0 : 1;
 		}
+		if (arg == "--status") {
+			// Read-only diagnostics: where Sunshine was found, whether it runs, and the LAN IP OBS should use.
+			std::wstring dirW = SunshineApi::findSunshineInstallDir();
+			std::string dir(dirW.begin(), dirW.end());
+			const char *state = "stopped";
+			switch (SunshineApi::queryServiceState()) {
+			case SunshineServiceState::NotInstalled:
+				state = "not installed";
+				break;
+			case SunshineServiceState::Running:
+				state = "running";
+				break;
+			case SunshineServiceState::Starting:
+				state = "starting";
+				break;
+			default:
+				break;
+			}
+			bool wifi = false;
+			std::string ip = SunshineApi::getPrimaryLanIp(&wifi);
+			std::printf("Sunshine install: %s\nSunshine service: %s\nLAN IP: %s%s\n",
+				    dir.empty() ? "(not found)" : dir.c_str(), state, ip.empty() ? "(none)" : ip.c_str(),
+				    wifi ? " (Wi-Fi)" : "");
+			return 0;
+		}
 	}
 
 	QApplication app(argc, argv);

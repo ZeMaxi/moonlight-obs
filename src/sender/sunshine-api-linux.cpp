@@ -167,11 +167,9 @@ fs::path getSenderConfigDir()
 	return base.empty() ? fs::path{} : (base / "moonlight-obs");
 }
 
-fs::path getSunshineConfigDir()
-{
-	fs::path base = getConfigBaseDir();
-	return base.empty() ? fs::path{} : (base / "sunshine");
-}
+fs::path getSunshineConfigDir(); // install-aware (native ~/.config/sunshine vs. Flatpak ~/.var/app/...), see below
+bool isSafeRootOrSelfBinary(const fs::path &p, std::string *outCanon);
+const std::vector<std::string> &homebrewSunshineCandidates();
 
 fs::path getSenderCredsPath()
 {
@@ -338,7 +336,186 @@ std::set<std::string> trustedSunshineCanonicalPaths()
 			paths.insert(cand);
 		}
 	}
+	for (const auto &cand : homebrewSunshineCandidates()) {
+		std::string canon;
+		if (isSafeRootOrSelfBinary(cand, &canon)) {
+			paths.insert(canon);
+		}
+	}
 	return paths;
+}
+
+// --- Sunshine install detection (native package, Homebrew/Linuxbrew, or Flathub Flatpak) ---
+// Bazzite, SteamOS-like and other atomic distros ship Sunshine as a Flatpak (dev.lizardbyte.app.Sunshine) or via
+// Homebrew instead of /usr/bin, so all three layouts are supported with matching config dir, launcher and unit.
+
+constexpr const char *kSunshineFlatpakId = "dev.lizardbyte.app.Sunshine";
+
+// True when HOME / XDG_CONFIG_HOME were overridden away from the login user's defaults (tests, isolated runs).
+// systemd --user and Flatpak always use the real login home, so isolated runs manage native paths directly.
+bool isUserEnvIsolated()
+{
+	struct passwd pwd = {};
+	struct passwd *res = nullptr;
+	char buf[4096] = {};
+	if (getpwuid_r(geteuid(), &pwd, buf, sizeof(buf), &res) != 0 || !res || !res->pw_dir) {
+		return false;
+	}
+	const char *envHome = std::getenv("HOME");
+	if (envHome && envHome[0] != '\0' && std::string(envHome) != res->pw_dir) {
+		return true;
+	}
+	const char *envXdg = std::getenv("XDG_CONFIG_HOME");
+	if (envXdg && envXdg[0] != '\0' && std::string(envXdg) != (std::string(res->pw_dir) + "/.config")) {
+		return true;
+	}
+	return false;
+}
+
+// A binary owned by root or by this user that no other user can modify (Homebrew prefixes are user-owned).
+bool isSafeRootOrSelfBinary(const fs::path &p, std::string *outCanon)
+{
+	std::error_code ec;
+	fs::path canon = fs::canonical(p, ec);
+	if (ec) {
+		return false;
+	}
+	struct stat st = {};
+	if (stat(canon.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+		return false;
+	}
+	if ((st.st_uid != 0 && st.st_uid != geteuid()) || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+	    access(canon.c_str(), X_OK) != 0) {
+		return false;
+	}
+	if (outCanon) {
+		*outCanon = canon.string();
+	}
+	return true;
+}
+
+const std::vector<std::string> &homebrewSunshineCandidates()
+{
+	static const std::vector<std::string> kCandidates = {
+		"/home/linuxbrew/.linuxbrew/bin/sunshine",
+		"/home/linuxbrew/.linuxbrew/opt/sunshine/bin/sunshine",
+		"/home/linuxbrew/.linuxbrew/opt/sunshine-beta/bin/sunshine",
+	};
+	return kCandidates;
+}
+
+std::string findHomebrewSunshine()
+{
+	for (const auto &cand : homebrewSunshineCandidates()) {
+		std::string canon;
+		if (isSafeRootOrSelfBinary(cand, &canon)) {
+			return canon;
+		}
+	}
+	return {};
+}
+
+// Returns the active deployment dir of an installed (system or per-user) Sunshine Flatpak, or empty.
+fs::path findFlatpakSunshineDeploy()
+{
+	std::vector<fs::path> roots = {fs::path("/var/lib/flatpak/app")};
+	fs::path home = getHomeDir();
+	if (!home.empty()) {
+		roots.push_back(home / ".local" / "share" / "flatpak" / "app");
+	}
+	for (const auto &root : roots) {
+		fs::path active = root / kSunshineFlatpakId / "current" / "active";
+		std::error_code ec;
+		if (fs::exists(active / "metadata", ec)) {
+			return active;
+		}
+	}
+	return {};
+}
+
+// Reads /proc/<pid>/root/.flatpak-info (written by flatpak for every sandbox) and checks the [Application] name.
+bool isPidFlatpakApp(pid_t pid, const char *appId)
+{
+	std::ifstream in("/proc/" + std::to_string(pid) + "/root/.flatpak-info");
+	if (!in.is_open()) {
+		return false;
+	}
+	std::string line;
+	bool inApplication = false;
+	while (std::getline(in, line)) {
+		line = trimCopy(line);
+		if (!line.empty() && line.front() == '[') {
+			inApplication = (line == "[Application]");
+			continue;
+		}
+		if (inApplication && line.rfind("name=", 0) == 0) {
+			return line.substr(5) == appId;
+		}
+	}
+	return false;
+}
+
+enum class SunshineInstallKind { None, Native, Flatpak };
+
+struct SunshineInstall {
+	SunshineInstallKind kind = SunshineInstallKind::None;
+	std::vector<std::string> launchArgv;
+	fs::path installDir;
+	fs::path configDir;
+	std::vector<std::string> systemdUnits;
+};
+
+SunshineInstall detectSunshineInstall()
+{
+	SunshineInstall inst;
+	fs::path xdgConfig = getConfigBaseDir();
+	fs::path nativeConfig = xdgConfig.empty() ? fs::path{} : (xdgConfig / "sunshine");
+
+	std::string bin = findTrustedExecutable("sunshine");
+	if (!bin.empty()) {
+		inst.kind = SunshineInstallKind::Native;
+		inst.launchArgv = {bin};
+		inst.installDir = fs::path(bin).parent_path();
+		inst.configDir = nativeConfig;
+		inst.systemdUnits = {"sunshine.service"};
+		return inst;
+	}
+
+	bin = findHomebrewSunshine();
+	if (!bin.empty()) {
+		inst.kind = SunshineInstallKind::Native;
+		inst.launchArgv = {bin};
+		inst.installDir = fs::path(bin).parent_path();
+		inst.configDir = nativeConfig;
+		inst.systemdUnits = {"homebrew.sunshine.service", "sunshine.service"};
+		return inst;
+	}
+
+	fs::path deploy = findFlatpakSunshineDeploy();
+	std::string flatpak = findTrustedExecutable("flatpak");
+	if (!deploy.empty() && !flatpak.empty()) {
+		inst.kind = SunshineInstallKind::Flatpak;
+		inst.launchArgv = {flatpak, "run", kSunshineFlatpakId};
+		inst.installDir = deploy;
+		fs::path home = getHomeDir();
+		if (isUserEnvIsolated() || home.empty()) {
+			inst.configDir = nativeConfig;
+		} else {
+			inst.configDir = home / ".var" / "app" / kSunshineFlatpakId / "config" / "sunshine";
+		}
+		inst.systemdUnits = {std::string("app-") + kSunshineFlatpakId + ".service"};
+	}
+	return inst;
+}
+
+fs::path getSunshineConfigDir()
+{
+	SunshineInstall inst = detectSunshineInstall();
+	if (inst.kind != SunshineInstallKind::None) {
+		return inst.configDir;
+	}
+	fs::path base = getConfigBaseDir();
+	return base.empty() ? fs::path{} : (base / "sunshine");
 }
 
 // Safely executes a binary with explicit argv (never invokes /bin/sh) and captures stdout.
@@ -560,6 +737,12 @@ bool isPidSunshine(pid_t pid)
 	if (!ec && trusted.count(canon.string()) > 0) {
 		return true;
 	}
+	// Flatpak Sunshine: /proc/<pid>/exe is a path inside the sandbox (/app/bin/sunshine...), so additionally
+	// require the sandbox's own .flatpak-info to name the Sunshine app (TLS SPKI pinning still applies on top).
+	if (exePath.rfind("/app/", 0) == 0 && fs::path(exePath).filename().string().rfind("sunshine", 0) == 0 &&
+	    isPidFlatpakApp(pid, kSunshineFlatpakId)) {
+		return true;
+	}
 	return false;
 }
 
@@ -776,7 +959,8 @@ bool computeSunshineSpkiPin(std::string &outPin, std::string &outError)
 		return false;
 	}
 
-	X509_PUBKEY *pubkey = X509_get_X509_PUBKEY(cert);
+	// const: OpenSSL 4.0 returns const X509_PUBKEY*; i2d_X509_PUBKEY already takes const on OpenSSL 3.x.
+	const X509_PUBKEY *pubkey = X509_get_X509_PUBKEY(cert);
 	unsigned char *der = nullptr;
 	int derLen = pubkey ? i2d_X509_PUBKEY(pubkey, &der) : -1;
 	X509_free(cert);
@@ -1118,30 +1302,22 @@ std::string findSystemdUserUnit()
 {
 	// systemd --user runs under the login user's default HOME/XDG_CONFIG_HOME; if the caller explicitly
 	// overrode HOME or XDG_CONFIG_HOME to an isolated directory, manage Sunshine directly so config paths match.
-	struct passwd pwd = {};
-	struct passwd *res = nullptr;
-	char buf[4096] = {};
-	if (getpwuid_r(geteuid(), &pwd, buf, sizeof(buf), &res) == 0 && res && res->pw_dir) {
-		const char *envHome = std::getenv("HOME");
-		if (envHome && envHome[0] != '\0' && std::string(envHome) != res->pw_dir) {
-			return {};
-		}
-		const char *envXdg = std::getenv("XDG_CONFIG_HOME");
-		if (envXdg && envXdg[0] != '\0' && std::string(envXdg) != (std::string(res->pw_dir) + "/.config")) {
-			return {};
-		}
+	if (isUserEnvIsolated()) {
+		return {};
 	}
 	std::string systemctl = findTrustedExecutable("systemctl");
 	if (systemctl.empty()) {
 		return {};
 	}
-	static const std::vector<std::string> kUnits = {
-		"app-dev.lizardbyte.app.Sunshine.service",
-		"sunshine.service",
-	};
-	for (const auto &unit : kUnits) {
+	const SunshineInstall inst = detectSunshineInstall();
+	for (const auto &unit : inst.systemdUnits) {
 		std::string out;
-		int rc = runProcessCapture({systemctl, "--user", "list-unit-files", unit}, &out, 3000);
+		std::vector<std::string> args;
+		args.emplace_back(systemctl);
+		args.emplace_back("--user");
+		args.emplace_back("list-unit-files");
+		args.emplace_back(unit);
+		int rc = runProcessCapture(args, &out, 3000);
 		if (rc == 0 && out.find(unit) != std::string::npos) {
 			return unit;
 		}
@@ -1315,18 +1491,17 @@ std::string SunshineApi::describeOptimalPreset(const GpuInfo &gpu, const std::st
 
 std::wstring SunshineApi::findSunshineInstallDir()
 {
-	std::string bin = findTrustedExecutable("sunshine");
-	if (bin.empty()) {
+	const SunshineInstall inst = detectSunshineInstall();
+	if (inst.kind == SunshineInstallKind::None) {
 		return {};
 	}
-	std::string dir = fs::path(bin).parent_path().string();
+	std::string dir = inst.installDir.string();
 	return std::wstring(dir.begin(), dir.end());
 }
 
 SunshineServiceState SunshineApi::queryServiceState()
 {
-	std::string bin = findTrustedExecutable("sunshine");
-	if (bin.empty()) {
+	if (detectSunshineInstall().kind == SunshineInstallKind::None) {
 		return SunshineServiceState::NotInstalled;
 	}
 	if (!findRunningSunshinePids().empty()) {
@@ -1350,8 +1525,8 @@ SunshineServiceState SunshineApi::queryServiceState()
 
 bool SunshineApi::startOrRestartService(bool restartIfRunning, std::string &outError)
 {
-	std::string bin = findTrustedExecutable("sunshine");
-	if (bin.empty()) {
+	const SunshineInstall inst = detectSunshineInstall();
+	if (inst.kind == SunshineInstallKind::None) {
 		outError = "Sunshine is not installed on this PC.";
 		return false;
 	}
@@ -1373,7 +1548,14 @@ bool SunshineApi::startOrRestartService(bool restartIfRunning, std::string &outE
 	if (!unit.empty()) {
 		std::string systemctl = findTrustedExecutable("systemctl");
 		const char *verb = restartIfRunning ? "restart" : "start";
-		int rc = runProcessCapture({systemctl, "--user", verb, unit}, nullptr, 15000);
+		// Named vector (not a braced temporary) avoids a GCC 16 -Wfree-nonheap-object false positive.
+		std::vector<std::string> systemctlArgs;
+		systemctlArgs.reserve(4);
+		systemctlArgs.emplace_back(systemctl);
+		systemctlArgs.emplace_back("--user");
+		systemctlArgs.emplace_back(verb);
+		systemctlArgs.emplace_back(unit);
+		int rc = runProcessCapture(systemctlArgs, nullptr, 15000);
 		if (rc == 0) {
 			return true;
 		}
@@ -1395,7 +1577,7 @@ bool SunshineApi::startOrRestartService(bool restartIfRunning, std::string &outE
 		}
 	}
 
-	if (!spawnDetached({bin})) {
+	if (!spawnDetached(inst.launchArgv)) {
 		outError = "Failed to launch Sunshine process.";
 		return false;
 	}
@@ -1631,8 +1813,7 @@ bool SunshineApi::applyOptimalSettings(const SunshineCredentials &creds, const G
 
 bool SunshineApi::setupSunshineForDualPc(std::string &outLog)
 {
-	std::string bin = findTrustedExecutable("sunshine");
-	if (bin.empty()) {
+	if (detectSunshineInstall().kind == SunshineInstallKind::None) {
 		outLog = "Sunshine is not installed.";
 		return false;
 	}
@@ -1721,8 +1902,7 @@ bool SunshineApi::setupSunshineForDualPc(std::string &outLog)
 
 bool SunshineApi::resetSunshineLoginAndConfig(std::string &outLog)
 {
-	std::string bin = findTrustedExecutable("sunshine");
-	if (bin.empty()) {
+	if (detectSunshineInstall().kind == SunshineInstallKind::None) {
 		outLog = "Sunshine is not installed.";
 		return false;
 	}
